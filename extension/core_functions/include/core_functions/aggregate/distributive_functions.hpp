@@ -197,9 +197,9 @@ struct EntropyFun {
 
 struct FirstChangeFun {
 	static constexpr const char *Name = "first_change";
-	static constexpr const char *Parameters = "value";
-	static constexpr const char *Description = "Aggregate that detects the first point where a column changes. Returns a struct with timestamp and value of the first meaningful change. Requires ORDER BY clause.";
-	static constexpr const char *Example = "first_change(price ORDER BY ts)";
+	static constexpr const char *Parameters = "value,ts";
+	static constexpr const char *Description = "Aggregate that detects the first point where a column changes. Returns a struct with timestamp and value of the first meaningful change. Use ORDER BY to define the row order.";
+	static constexpr const char *Example = "first_change(price, ts ORDER BY ts)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();

@@ -28,7 +28,7 @@ INSERT INTO no_change VALUES
     ('2024-01-01 10:02:00', 100);
 
 query T
-SELECT first_change(price ORDER BY ts) FROM no_change
+SELECT first_change(price, ts ORDER BY ts) FROM no_change
 ----
 NULL
 
@@ -43,9 +43,9 @@ INSERT INTO change_at_start VALUES
     ('2024-01-01 10:02:00', 105);
 
 query T
-SELECT first_change(price ORDER BY ts) FROM change_at_start
+SELECT first_change(price, ts ORDER BY ts) FROM change_at_start
 ----
-{timestamp: 2024-01-01 10:01:00, value: 105}
+{'timestamp': '2024-01-01 10:01:00', 'value': 105}
 
 # Test with multiple changes (should return first change)
 statement ok
@@ -60,9 +60,9 @@ INSERT INTO multiple_changes VALUES
     ('2024-01-01 10:04:00', 110);
 
 query T
-SELECT first_change(price ORDER BY ts) FROM multiple_changes
+SELECT first_change(price, ts ORDER BY ts) FROM multiple_changes
 ----
-{timestamp: 2024-01-01 10:02:00, value: 105}
+{'timestamp': '2024-01-01 10:02:00', 'value': 105}
 
 # Test with NULL values
 statement ok
@@ -75,9 +75,9 @@ INSERT INTO with_nulls VALUES
     ('2024-01-01 10:02:00', 105);
 
 query T
-SELECT first_change(price ORDER BY ts) FROM with_nulls
+SELECT first_change(price, ts ORDER BY ts) FROM with_nulls
 ----
-{timestamp: 2024-01-01 10:01:00, value: NULL}
+{'timestamp': '2024-01-01 10:01:00', 'value': NULL}
 
 # Test with NULL to non-NULL change
 statement ok
@@ -90,9 +90,9 @@ INSERT INTO null_to_value VALUES
     ('2024-01-01 10:02:00', 100);
 
 query T
-SELECT first_change(price ORDER BY ts) FROM null_to_value
+SELECT first_change(price, ts ORDER BY ts) FROM null_to_value
 ----
-{timestamp: 2024-01-01 10:02:00, value: 100}
+{'timestamp': '2024-01-01 10:02:00', 'value': 100}
 
 # Test with GROUP BY
 statement ok
@@ -107,10 +107,10 @@ INSERT INTO grouped_data VALUES
     (2, '2024-01-01 10:02:00', 210);
 
 query IT
-SELECT grp, first_change(price ORDER BY ts) FROM grouped_data GROUP BY grp ORDER BY grp
+SELECT grp, first_change(price, ts ORDER BY ts) FROM grouped_data GROUP BY grp ORDER BY grp
 ----
-1	{timestamp: 2024-01-01 10:01:00, value: 105}
-2	{timestamp: 2024-01-01 10:02:00, value: 210}
+1	{'timestamp': '2024-01-01 10:01:00', 'value': 105}
+2	{'timestamp': '2024-01-01 10:02:00', 'value': 210}
 
 # Test with double values
 statement ok
@@ -123,9 +123,9 @@ INSERT INTO double_trades VALUES
     ('2024-01-01 10:02:00', 105.7);
 
 query T
-SELECT first_change(price ORDER BY ts) FROM double_trades
+SELECT first_change(price, ts ORDER BY ts) FROM double_trades
 ----
-{timestamp: 2024-01-01 10:02:00, value: 105.7}
+{'timestamp': '2024-01-01 10:02:00', 'value': 105.7}
 
 # Test with string values
 statement ok
@@ -138,9 +138,9 @@ INSERT INTO string_changes VALUES
     ('2024-01-01 10:02:00', 'inactive');
 
 query T
-SELECT first_change(status ORDER BY ts) FROM string_changes
+SELECT first_change(status, ts ORDER BY ts) FROM string_changes
 ----
-{timestamp: 2024-01-01 10:02:00, value: inactive}
+{'timestamp': '2024-01-01 10:02:00', 'value': inactive}
 
 # Test with descending ORDER BY
 statement ok
@@ -153,7 +153,49 @@ INSERT INTO desc_order VALUES
     ('2024-01-01 10:02:00', 105);
 
 query T
-SELECT first_change(price ORDER BY ts DESC) FROM desc_order
+SELECT first_change(price, ts ORDER BY ts DESC) FROM desc_order
 ----
-{timestamp: 2024-01-01 10:01:00, value: 100}
+{'timestamp': '2024-01-01 10:01:00', 'value': 100}
 
+# the timestamp argument is required
+statement error
+SELECT first_change(price ORDER BY ts) FROM trades
+----
+No function matches
+
+# empty input
+query T
+SELECT first_change(price, ts ORDER BY ts) FROM trades WHERE false
+----
+NULL
+
+# window frames merge partial states: every change here falls on a multiple of 16
+statement ok
+CREATE TABLE steps AS SELECT i AS ts, i // 16 AS v FROM range(20000) r(i);
+
+query III
+SELECT count(*), count(r), count(*) FILTER (r.timestamp IS DISTINCT FROM expected)
+FROM (
+	SELECT first_change(v, ts) OVER (ORDER BY ts ROWS BETWEEN 99 PRECEDING AND CURRENT ROW) AS r,
+	       CASE WHEN ts < 16 THEN NULL ELSE (greatest(ts - 99, 0) // 16 + 1) * 16 END AS expected
+	FROM steps
+)
+----
+20000	19984	0
+
+# many groups inserted in reverse order, checked against plain SQL
+statement ok
+CREATE TABLE many AS SELECT i % 100 AS g, i AS ts, CASE WHEN hash(i) % 20 = 0 THEN NULL ELSE (hash(i) % 7 = 0)::INT END AS v
+FROM range(100000) r(i) ORDER BY i DESC;
+
+query II
+WITH l AS (
+	SELECT g, ts, v, lag(v) OVER w AS pv, row_number() OVER w AS rn FROM many WINDOW w AS (PARTITION BY g ORDER BY ts)
+), expected AS (
+	SELECT g, min(ts) AS ts FROM l WHERE rn > 1 AND v IS DISTINCT FROM pv GROUP BY g
+), actual AS (
+	SELECT g, first_change(v, ts ORDER BY ts) AS r FROM many GROUP BY g
+)
+SELECT count(*), count(*) FILTER (r.timestamp IS DISTINCT FROM ts) FROM actual FULL JOIN expected USING (g)
+----
+100	0
